@@ -1,0 +1,115 @@
+from dataclasses import dataclass
+
+import torch
+import torch.nn as nn
+
+
+@dataclass
+class ViTConfig:
+    image_size: int = 32  # CIFAR-10 images are 32x32
+    patch_size: int = 4  # each patch is 4x4 pixels -> (32 / 4) ** 2 = 64 patches
+    in_channels: int = 3  # RGB
+    num_classes: int = 10
+    emb_dim: int = 64  # embedding dimension
+    n_heads: int = 4  # attention heads
+    n_layers: int = 2  # number of transformer blocks
+    ff_mult: int = 4  # feed-forward hidden size = ff_mult * emb_dim
+    drop_rate: float = 0.1  # dropout probability
+
+    @property
+    def n_patches(self) -> int:
+        return (self.image_size // self.patch_size) ** 2
+
+
+class PatchEmbedding(nn.Module):
+    """Cut the image into patches and turn each patch into a vector of size emb_dim."""
+
+    def __init__(self, cfg: ViTConfig):
+        super().__init__()
+        self.n_patches = cfg.n_patches
+        self.emb_dim = cfg.emb_dim
+        # TODO: patch projection
+
+    def forward(self, images):
+        # images: (batch, in_channels, image_size, image_size)
+        # TODO: real implementation. For now: a placeholder with the right output shape
+        return torch.zeros(images.shape[0], self.n_patches, self.emb_dim).to(images.device)  # (batch, n_patches, emb_dim)
+
+
+class LayerNorm(nn.Module):
+    def __init__(self, emb_dim):
+        super().__init__()
+        # TODO: scale and shift parameters
+
+    def forward(self, x):
+        # x: (batch, seq_len, emb_dim)
+        return x  # (batch, seq_len, emb_dim)  TODO: normalize over emb_dim
+
+
+class MultiHeadAttention(nn.Module):
+    def __init__(self, cfg: ViTConfig):
+        super().__init__()
+        # TODO: q, k, v and output projections
+
+    def forward(self, x):
+        # x: (batch, seq_len, emb_dim)
+        return x  # (batch, seq_len, emb_dim)  TODO: every patch looks at all the others (no mask, unlike GPT)
+
+
+class FeedForward(nn.Module):
+    def __init__(self, cfg: ViTConfig):
+        super().__init__()
+        # TODO: expand to ff_mult * emb_dim, activation, project back
+
+    def forward(self, x):
+        # x: (batch, seq_len, emb_dim)
+        return x  # (batch, seq_len, emb_dim)  TODO: applied to each position independently
+
+
+class TransformerEncoderBlock(nn.Module):
+    def __init__(self, cfg: ViTConfig):
+        super().__init__()
+        self.norm1 = LayerNorm(cfg.emb_dim)
+        self.att = MultiHeadAttention(cfg)
+        self.norm2 = LayerNorm(cfg.emb_dim)
+        self.ff = FeedForward(cfg)
+        self.drop = nn.Dropout(cfg.drop_rate)
+
+    def forward(self, x):
+        # x: (batch, seq_len, emb_dim)
+        x = x + self.drop(self.att(self.norm1(x)))  # (batch, seq_len, emb_dim)
+        x = x + self.drop(self.ff(self.norm2(x)))  # (batch, seq_len, emb_dim)
+        return x  # (batch, seq_len, emb_dim)
+
+
+class ViT(nn.Module):
+    def __init__(self, cfg: ViTConfig):
+        super().__init__()
+        self.patch_emb = PatchEmbedding(cfg)
+        self.cls_token = nn.Parameter(torch.randn(1, 1, cfg.emb_dim) * 0.02)  # learnable "summary" token
+        self.pos_emb = nn.Parameter(torch.randn(1, cfg.n_patches + 1, cfg.emb_dim) * 0.02)  # one vector per position
+        self.drop = nn.Dropout(cfg.drop_rate)
+        self.blocks = nn.Sequential(*[TransformerEncoderBlock(cfg) for _ in range(cfg.n_layers)])
+        self.final_norm = LayerNorm(cfg.emb_dim)
+        self.head = nn.Linear(cfg.emb_dim, cfg.num_classes)
+
+    def forward(self, images):
+        # images: (batch, in_channels, image_size, image_size)
+        batch = images.shape[0]
+        x = self.patch_emb(images)  # (batch, n_patches, emb_dim)
+        cls = self.cls_token.expand(batch, -1, -1)  # (batch, 1, emb_dim)
+        x = torch.cat([cls, x], dim=1)  # (batch, n_patches + 1, emb_dim)
+        x = self.drop(x + self.pos_emb)  # (batch, n_patches + 1, emb_dim)
+        x = self.blocks(x)  # (batch, n_patches + 1, emb_dim)
+        x = self.final_norm(x)  # (batch, n_patches + 1, emb_dim)
+        logits = self.head(x[:, 0])  # (batch, num_classes): only the cls token is classified
+        return logits
+
+
+if __name__ == "__main__":
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    cfg = ViTConfig()
+    model = ViT(cfg).to(device)
+    images = torch.randn(2, cfg.in_channels, cfg.image_size, cfg.image_size).to(device)  # (batch=2, 3, 32, 32)
+    logits = model(images)
+    print(images.shape, "->", logits.shape)  # (2, 3, 32, 32) -> (2, 10)
