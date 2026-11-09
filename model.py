@@ -6,7 +6,8 @@ import torch.nn as nn
 
 @dataclass
 class ViTConfig:
-    image_size: int = 32  # CIFAR-10 images are 32x32
+    height: int = 32  # CIFAR-10 images are 32x32
+    width: int = 32
     patch_size: int = 4  # each patch is 4x4 pixels -> (32 / 4) ** 2 = 64 patches
     in_channels: int = 3  # RGB
     num_classes: int = 10
@@ -18,7 +19,7 @@ class ViTConfig:
 
     @property
     def n_patches(self) -> int:
-        return (self.image_size // self.patch_size) ** 2
+        return (self.height // self.patch_size) * (self.width // self.patch_size)
 
 
 class PatchEmbedding(nn.Module):
@@ -26,44 +27,81 @@ class PatchEmbedding(nn.Module):
 
     def __init__(self, cfg: ViTConfig):
         super().__init__()
-        self.n_patches = cfg.n_patches
-        self.emb_dim = cfg.emb_dim
-        # TODO: patch projection
+        # a conv with kernel = stride = patch_size looks at each patch exactly once
+        self.proj = nn.Conv2d(
+            in_channels=cfg.in_channels,
+            out_channels=cfg.emb_dim,
+            kernel_size=cfg.patch_size,
+            stride=cfg.patch_size,
+        )
 
     def forward(self, images):
-        # images: (batch, in_channels, image_size, image_size)
-        # TODO: real implementation. For now: a placeholder with the right output shape
-        return torch.zeros(images.shape[0], self.n_patches, self.emb_dim).to(images.device)  # (batch, n_patches, emb_dim)
+        # images: (batch, in_channels, height, width)
+        x = self.proj(images)  # (batch, emb_dim, height / patch_size, width / patch_size)
+        x = x.flatten(2)  # (batch, emb_dim, n_patches)
+        return x.transpose(1, 2)  # (batch, n_patches, emb_dim)
 
 
 class LayerNorm(nn.Module):
     def __init__(self, emb_dim):
         super().__init__()
-        # TODO: scale and shift parameters
+        self.eps = 1e-5
+        self.scale = nn.Parameter(torch.ones(emb_dim))  # gamma, (emb_dim,)
+        self.shift = nn.Parameter(torch.zeros(emb_dim))  # beta, (emb_dim,)
 
     def forward(self, x):
         # x: (batch, seq_len, emb_dim)
-        return x  # (batch, seq_len, emb_dim)  TODO: normalize over emb_dim
+        mean = x.mean(dim=-1, keepdim=True)  # (batch, seq_len, 1)
+        var = x.var(dim=-1, keepdim=True, unbiased=False)  # (batch, seq_len, 1)
+        x_norm = (x - mean) / torch.sqrt(var + self.eps)  # (batch, seq_len, emb_dim)
+        return self.scale * x_norm + self.shift  # (batch, seq_len, emb_dim)
 
 
 class MultiHeadAttention(nn.Module):
     def __init__(self, cfg: ViTConfig):
         super().__init__()
-        # TODO: q, k, v and output projections
+        emb_dim = cfg.emb_dim
+        assert emb_dim % cfg.n_heads == 0, "emb_dim must be divisible by n_heads"
+        self.n_heads = cfg.n_heads
+        self.head_dim = emb_dim // cfg.n_heads
+
+        self.W_q = nn.Linear(emb_dim, emb_dim)
+        self.W_k = nn.Linear(emb_dim, emb_dim)
+        self.W_v = nn.Linear(emb_dim, emb_dim)
+        self.out_proj = nn.Linear(emb_dim, emb_dim)
+        self.drop = nn.Dropout(cfg.drop_rate)
 
     def forward(self, x):
         # x: (batch, seq_len, emb_dim)
-        return x  # (batch, seq_len, emb_dim)  TODO: every patch looks at all the others (no mask, unlike GPT)
+        B, T, _ = x.shape
+
+        # project, then split heads -> (batch, n_heads, seq_len, head_dim)
+        q = self.W_q(x).view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
+        k = self.W_k(x).view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
+        v = self.W_v(x).view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
+
+        # scores -> (batch, n_heads, seq_len, seq_len); no mask: every patch sees every other patch
+        scores = q @ k.transpose(2, 3) / self.head_dim**0.5
+        weights = self.drop(torch.softmax(scores, dim=-1))
+
+        # weighted sum of values, then merge heads -> (batch, seq_len, emb_dim)
+        out = (weights @ v).transpose(1, 2).contiguous().view(B, T, -1)
+        return self.out_proj(out)  # (batch, seq_len, emb_dim)
 
 
 class FeedForward(nn.Module):
     def __init__(self, cfg: ViTConfig):
         super().__init__()
-        # TODO: expand to ff_mult * emb_dim, activation, project back
+        hidden = cfg.ff_mult * cfg.emb_dim
+        self.layers = nn.Sequential(
+            nn.Linear(cfg.emb_dim, hidden),  # expand
+            nn.GELU(),
+            nn.Linear(hidden, cfg.emb_dim),  # project back
+        )
 
     def forward(self, x):
         # x: (batch, seq_len, emb_dim)
-        return x  # (batch, seq_len, emb_dim)  TODO: applied to each position independently
+        return self.layers(x)  # (batch, seq_len, emb_dim)
 
 
 class TransformerEncoderBlock(nn.Module):
@@ -94,7 +132,7 @@ class ViT(nn.Module):
         self.head = nn.Linear(cfg.emb_dim, cfg.num_classes)
 
     def forward(self, images):
-        # images: (batch, in_channels, image_size, image_size)
+        # images: (batch, in_channels, height, width)
         batch = images.shape[0]
         x = self.patch_emb(images)  # (batch, n_patches, emb_dim)
         cls = self.cls_token.expand(batch, -1, -1)  # (batch, 1, emb_dim)
@@ -110,6 +148,6 @@ if __name__ == "__main__":
     device = "cuda" if torch.cuda.is_available() else "cpu"
     cfg = ViTConfig()
     model = ViT(cfg).to(device)
-    images = torch.randn(2, cfg.in_channels, cfg.image_size, cfg.image_size).to(device)  # (batch=2, 3, 32, 32)
+    images = torch.randn(2, cfg.in_channels, cfg.height, cfg.width).to(device)  # (batch=2, 3, 32, 32)
     logits = model(images)
     print(images.shape, "->", logits.shape)  # (2, 3, 32, 32) -> (2, 10)
