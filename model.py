@@ -6,7 +6,8 @@ import torch.nn as nn
 
 @dataclass
 class ViTConfig:
-    image_size: int = 32  # CIFAR-10 images are 32x32
+    height: int = 32  # CIFAR-10 images are 32x32
+    width: int = 32
     patch_size: int = 4  # each patch is 4x4 pixels -> (32 / 4) ** 2 = 64 patches
     in_channels: int = 3  # RGB
     num_classes: int = 10
@@ -18,7 +19,7 @@ class ViTConfig:
 
     @property
     def n_patches(self) -> int:
-        return (self.image_size // self.patch_size) ** 2
+        return (self.height // self.patch_size) * (self.width // self.patch_size)
 
 
 class PatchEmbedding(nn.Module):
@@ -31,7 +32,7 @@ class PatchEmbedding(nn.Module):
         # TODO: patch projection
 
     def forward(self, images):
-        # images: (batch, in_channels, image_size, image_size)
+        # images: (batch, in_channels, height, width)
         # TODO: real implementation. For now: a placeholder with the right output shape
         return torch.zeros(images.shape[0], self.n_patches, self.emb_dim).to(images.device)  # (batch, n_patches, emb_dim)
 
@@ -94,7 +95,7 @@ class ViT(nn.Module):
         self.head = nn.Linear(cfg.emb_dim, cfg.num_classes)
 
     def forward(self, images):
-        # images: (batch, in_channels, image_size, image_size)
+        # images: (batch, in_channels, height, width)
         batch = images.shape[0]
         x = self.patch_emb(images)  # (batch, n_patches, emb_dim)
         cls = self.cls_token.expand(batch, -1, -1)  # (batch, 1, emb_dim)
@@ -110,6 +111,6 @@ if __name__ == "__main__":
     device = "cuda" if torch.cuda.is_available() else "cpu"
     cfg = ViTConfig()
     model = ViT(cfg).to(device)
-    images = torch.randn(2, cfg.in_channels, cfg.image_size, cfg.image_size).to(device)  # (batch=2, 3, 32, 32)
+    images = torch.randn(2, cfg.in_channels, cfg.height, cfg.width).to(device)  # (batch=2, 3, 32, 32)
     logits = model(images)
     print(images.shape, "->", logits.shape)  # (2, 3, 32, 32) -> (2, 10)
