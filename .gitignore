@@ -32,3 +32,6 @@ checkpoints/
 runs/
 wandb/
 logs/
+
+# Datasets
+data/
